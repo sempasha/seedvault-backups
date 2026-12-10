@@ -1,0 +1,78 @@
+name: backups-webdav
+
+services:
+  # Generates a private CA and a server certificate for WEBDAV_DOMAIN
+  # (which defaults to ${HOSTNAME}.local).
+  certificates:
+    image: docker.x5food.tech/arch-platform/images/certificates:1.0.2
+    working_dir: /certs
+    restart: "no"
+    volumes:
+      - certs:/certs
+    command: ["/bin/generate", "--keep-files"]
+    environment:
+      CA_CERT_FILE: ${CA_CERT_FILE:-ca.cert}
+      CA_KEY_FILE: ${CA_KEY_FILE:-ca.key}
+      SERVER_CERT_SUBJECT_COMMON_NAME: ${SERVER_CERT_SUBJECT_COMMON_NAME:-WebDav Server}
+      SERVER_CERT_ALT_NAMES_DNS: "${WEBDAV_DOMAIN:-${HOSTNAME}.local}"
+      SERVER_CERT_SUBJECT_COUNTRY_NAME: ${SERVER_CERT_SUBJECT_COUNTRY_NAME:-XX}
+      SERVER_CERT_SUBJECT_STATE_OR_PROVINCE_NAME: ${SERVER_CERT_SUBJECT_STATE_OR_PROVINCE_NAME:-State}
+      SERVER_CERT_SUBJECT_LOCALITY: ${SERVER_CERT_SUBJECT_LOCALITY:-Locality}
+      SERVER_CERT_SUBJECT_ORGANIZATION: ${SERVER_CERT_SUBJECT_ORGANIZATION:-Organization}
+      SERVER_CERT_SUBJECT_ORGANIZATIONAL_UNIT: ${SERVER_CERT_SUBJECT_ORGANIZATIONAL_UNIT:-Unit}
+      SERVER_CERT_VALIDITY_DAYS: ${CERT_VALIDITY_DAYS:-3650}
+      CA_CERT_VALIDITY_DAYS: ${CERT_VALIDITY_DAYS:-3650}
+      CA_CERT_SUBJECT_COMMON_NAME: ${CA_CERT_SUBJECT_COMMON_NAME:-Private WebDav CA}
+      CA_CERT_SUBJECT_COUNTRY_NAME: ${CA_CERT_SUBJECT_COUNTRY_NAME:-XX}
+      CA_CERT_SUBJECT_STATE_OR_PROVINCE_NAME: ${CA_CERT_SUBJECT_STATE_OR_PROVINCE_NAME:-State}
+      CA_CERT_SUBJECT_LOCALITY: ${CA_CERT_SUBJECT_LOCALITY:-Locality}
+      CA_CERT_SUBJECT_ORGANIZATION: ${CA_CERT_SUBJECT_ORGANIZATION:-Organization}
+      CA_CERT_SUBJECT_ORGANIZATIONAL_UNIT: ${CA_CERT_SUBJECT_ORGANIZATIONAL_UNIT:-Unit}
+
+  # Creates the data directory with the right ownership and turns the
+  # username/password from .env into an nginx htpasswd file.
+  prepare:
+    image: httpd:2.4-alpine
+    entrypoint: ["/bin/sh", "/scripts/prepare.sh"]
+    restart: "no"
+    environment:
+      WEBDAV_USER: ${WEBDAV_USER:?Set WEBDAV_USER in .env}
+      WEBDAV_PASSWORD: ${WEBDAV_PASSWORD:?Set WEBDAV_PASSWORD in .env}
+      WEBDAV_UID: ${WEBDAV_UID:-1000}
+      WEBDAV_GID: ${WEBDAV_GID:-1000}
+    volumes:
+      - ./scripts:/scripts:ro
+      - webdav-auth:/auth
+      - ${WEBDAV_DATA_DIR:?Set WEBDAV_DATA_DIR in .env}:/data
+
+  webdav:
+    build:
+      context: ./nginx
+      args:
+        BASE_IMAGE: docker.x5food.tech/arch-platform/images/nginx-1.26:1.0.0
+    image: local/backups-webdav:1.26.0
+    depends_on:
+      certificates:
+        condition: service_completed_successfully
+      prepare:
+        condition: service_completed_successfully
+    # Keep backup files owned by the host user instead of nginx's default UID.
+    user: "${WEBDAV_UID:-1000}:${WEBDAV_GID:-1000}"
+    environment:
+      WEBDAV_HTTPS_PORT: ${WEBDAV_HTTPS_PORT:-443}
+      CA_CERT_FILE: ${CA_CERT_FILE:-ca.cert}
+    entrypoint: ["/bin/sh", "/etc/nginx/entrypoint.sh"]
+    restart: unless-stopped
+    ports:
+      - "${WEBDAV_HTTP_PORT:-80}:8080"
+      - "${WEBDAV_HTTPS_PORT:-443}:8443"
+    volumes:
+      - ./nginx/nginx.conf.template:/etc/nginx/nginx.conf.template:ro
+      - ./nginx/entrypoint.sh:/etc/nginx/entrypoint.sh:ro
+      - certs:/certs:ro
+      - webdav-auth:/auth:ro
+      - ${WEBDAV_DATA_DIR:?Set WEBDAV_DATA_DIR in .env}:/data
+
+volumes:
+  certs:
+  webdav-auth:
